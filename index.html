@@ -52,15 +52,14 @@
   <button id="addBtn">添加</button>
 </div>
 
-<div class="grid" id="quadrantGrid">
-  <!-- 由 JS 渲染 -->
-</div>
+<div class="grid" id="quadrantGrid"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 // ===== 1. 填入你的 Supabase 凭证 =====
+// 注意：KEY 必须是 Project Settings -> API 里的 anon/public key 或 sb_publishable_xxx
 const SUPABASE_URL = "https://qhlnojvdpcecjatkcvgo.supabase.co";
-const SUPABASE_ANON_KEY = "466801062_chenjian";
+const SUPABASE_ANON_KEY = "sb_publishable_w3laWfnjy1gl1hrSuSZnpw_w0OFLPc6";
 
 const { createClient } = supabase;
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -73,11 +72,9 @@ const QUADRANTS = [
   { id:4, title:"不重要 · 不紧急", sub:"尽量不做" },
 ];
 
-// ===== 3. 状态 =====
-let tasks = [];          // 当前全部任务
-let localDirty = new Set(); // 本地尚未同步成功的任务 id
+let tasks = [];
+let localDirty = new Set();
 
-// ===== 4. 渲染 =====
 function render() {
   const grid = document.getElementById("quadrantGrid");
   grid.innerHTML = "";
@@ -115,7 +112,6 @@ function escapeHtml(s) {
   return d.innerHTML;
 }
 
-// ===== 5. 状态提示 =====
 function setStatus(text, cls) {
   const el = document.getElementById("status");
   el.textContent = text;
@@ -125,54 +121,57 @@ function setStatus(text, cls) {
 // ===== 6. 从云端拉取并合并（Last-Write-Wins） =====
 async function pullFromCloud() {
   try {
-    const { data, error } = await sb.from("tasks").select("*").order("updated_at", { ascending: false });
+    const { data, error } = await sb
+      .from("tasks")
+      .select("*")
+      .order("updated_at", { ascending: false });
+
     if (error) {
       console.error("Supabase 读取错误:", error);
       setStatus("云端读取失败：" + error.message, "offline");
       return;
     }
-    // ...后面保持不变
+
+    const cloudMap = new Map((data || []).map(t => [t.id, t]));
+    const localMap = new Map(tasks.map(t => [t.id, t]));
+    const merged = [];
+
+    for (const [id, ct] of cloudMap) {
+      const lt = localMap.get(id);
+      if (!lt || new Date(ct.updated_at) >= new Date(lt.updated_at)) {
+        merged.push(ct);
+      } else {
+        merged.push(lt);
+        localDirty.add(id);
+      }
+    }
+    for (const [id, lt] of localMap) {
+      if (!cloudMap.has(id)) {
+        merged.push(lt);
+        localDirty.add(id);
+      }
+    }
+
+    tasks = merged;
+    localStorage.setItem("tasks_backup", JSON.stringify(tasks));
+    render();
+    await pushDirty();
+    if (localDirty.size === 0) setStatus("已同步 ✓", "online");
   } catch (err) {
     console.error("Supabase 请求异常:", err);
-    setStatus("网络或配置异常：" + err.message, "offline");
+    setStatus("网络或配置异常：" + (err.message || err), "offline");
   }
 }
-  const cloudMap = new Map(data.map(t => [t.id, t]));
-  const localMap = new Map(tasks.map(t => [t.id, t]));
-  const merged = [];
 
-  // 云端有的：如果本地没有，或云端更新时间更新，用云端
-  for (const [id, ct] of cloudMap) {
-    const lt = localMap.get(id);
-    if (!lt || new Date(ct.updated_at) >= new Date(lt.updated_at)) {
-      merged.push(ct);
-    } else {
-      merged.push(lt);
-      localDirty.add(id); // 本地更新，待推送
-    }
-  }
-  // 本地有但云端没有的：推上去
-  for (const [id, lt] of localMap) {
-    if (!cloudMap.has(id)) {
-      merged.push(lt);
-      localDirty.add(id);
-    }
-  }
-
-  tasks = merged;
-  localStorage.setItem("tasks_backup", JSON.stringify(tasks));
-  render();
-  await pushDirty();
-}
-
-// ===== 7. 推送本地变更到云端 =====
+// ===== 7. 推送本地变更 =====
 async function pushDirty() {
   if (localDirty.size === 0) return;
   const ids = [...localDirty];
   const toPush = tasks.filter(t => ids.includes(t.id));
   const { error } = await sb.from("tasks").upsert(toPush, { onConflict: "id" });
   if (error) {
-    setStatus("同步失败，稍后重试", "offline");
+    console.error("Supabase 写入错误:", error);
+    setStatus("同步失败：" + error.message, "offline");
     return;
   }
   localDirty.clear();
@@ -219,29 +218,35 @@ async function deleteTask(id) {
   localStorage.setItem("tasks_backup", JSON.stringify(tasks));
   render();
   const { error } = await sb.from("tasks").delete().eq("id", id);
-  if (error) setStatus("删除同步失败", "offline");
+  if (error) {
+    console.error("删除同步失败:", error);
+    setStatus("删除同步失败：" + error.message, "offline");
+  }
 }
 
 // ===== 11. 事件绑定 =====
 document.getElementById("addBtn").addEventListener("click", addTask);
-document.getElementById("taskTitle").addEventListener("keydown", e => { if (e.key === "Enter") addTask(); });
+document.getElementById("taskTitle").addEventListener("keydown", e => {
+  if (e.key === "Enter") addTask();
+});
 
 document.getElementById("quadrantGrid").addEventListener("click", e => {
   const checkbox = e.target.closest("input[type=checkbox]");
   if (checkbox) { toggleTask(checkbox.dataset.id); return; }
   const del = e.target.closest(".del");
-  if (del) { if (confirm("确定删除这条任务？")) deleteTask(del.dataset.id); }
+  if (del) {
+    if (confirm("确定删除这条任务？")) deleteTask(del.dataset.id);
+  }
 });
 
-// ===== 12. Realtime：另一台设备改完，这边实时刷新 =====
+// ===== 12. Realtime =====
 sb.channel("tasks-realtime")
   .on("postgres_changes", { event: "*", schema: "public", table: "tasks" }, (payload) => {
     if (payload.eventType === "INSERT" || payload.eventType === "UPDATE") {
       const incoming = payload.new;
       const idx = tasks.findIndex(t => t.id === incoming.id);
-      if (idx === -1) {
-        tasks.push(incoming);
-      } else if (new Date(incoming.updated_at) > new Date(tasks[idx].updated_at)) {
+      if (idx === -1) tasks.push(incoming);
+      else if (new Date(incoming.updated_at) > new Date(tasks[idx].updated_at)) {
         tasks[idx] = incoming;
       }
       tasks.sort((a,b) => new Date(b.updated_at) - new Date(a.updated_at));
@@ -257,12 +262,14 @@ sb.channel("tasks-realtime")
   .subscribe();
 
 // ===== 13. 网络状态监听 =====
-window.addEventListener("online", () => { setStatus("网络恢复，正在同步…", "online"); pushDirty(); });
+window.addEventListener("online", () => {
+  setStatus("网络恢复，正在同步…", "online");
+  pullFromCloud();
+});
 window.addEventListener("offline", () => setStatus("离线模式 · 更改将在联网后同步", "offline"));
 
 // ===== 14. 启动 =====
 async function init() {
-  // 先用本地备份立即渲染（离线秒开）
   const backup = localStorage.getItem("tasks_backup");
   if (backup) {
     try { tasks = JSON.parse(backup); render(); } catch {}
@@ -275,10 +282,10 @@ async function init() {
   }
 }
 
-// ===== 15. 注册 Service Worker（PWA 离线） =====
+// ===== 15. Service Worker =====
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+    navigator.serviceWorker.register("sw.js").catch(console.error);
   });
 }
 
