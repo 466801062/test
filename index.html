@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>四象限时间管理台 · 同步版</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#F9F6F2">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+  :root { --bg:#F9F6F2; --card:#fff; --text:#1a1a1a; --muted:#6b6b6b; --accent:#E07B6C; --border:#e8e2dc; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--text); padding:16px; max-width:960px; margin:0 auto; }
+  h1 { font-size:1.4rem; margin-bottom:4px; }
+  .sub { color:var(--muted); font-size:.85rem; margin-bottom:20px; }
+  .grid { display:grid; grid-template-columns:1fr; gap:12px; margin-bottom:24px; }
+  @media (min-width:600px) { .grid { grid-template-columns:1fr 1fr; } }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; }
+  .card h2 { font-size:.95rem; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; }
+  .badge { font-size:.75rem; background:var(--bg); padding:2px 8px; border-radius:20px; color:var(--muted); }
+  .task { display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--border); font-size:.9rem; }
+  .task:last-child { border-bottom:none; }
+  .task input[type=checkbox] { width:18px; height:18px; accent-color:var(--accent); }
+  .task span { flex:1; }
+  .task.done span { text-decoration:line-through; color:var(--muted); }
+  .del { background:none; border:none; color:var(--muted); cursor:pointer; font-size:1rem; }
+  .empty { color:var(--muted); font-size:.85rem; text-align:center; padding:12px 0; }
+  .add-bar { display:flex; gap:8px; margin-bottom:20px; flex-wrap:wrap; }
+  .add-bar input, .add-bar select, .add-bar button { padding:10px 14px; border-radius:8px; border:1px solid var(--border); font-size:.9rem; }
+  .add-bar input { flex:1; min-width:140px; }
+  .add-bar button { background:var(--accent); color:#fff; border:none; cursor:pointer; font-weight:600; }
+  .add-bar button:disabled { opacity:.5; }
+  .status { font-size:.8rem; color:var(--muted); margin-bottom:12px; }
+  .status.online { color:#2e7d32; }
+  .status.offline { color:#c62828; }
+</style>
+</head>
+<body>
+
+<h1>🧭 四象限时间管理台</h1>
+<p class="sub">本地优先 · 云端同步 · 手机 / Pad 互通</p>
+<p id="status" class="status">正在连接云端…</p>
+
+<div class="add-bar">
+  <input id="taskTitle" placeholder="输入待办事项…" maxlength="100">
+  <select id="taskQuadrant">
+    <option value="1">重要 · 紧急</option>
+    <option value="2">重要 · 不紧急</option>
+    <option value="3">紧急 · 不重要</option>
+    <option value="4">不重要 · 不紧急</option>
+  </select>
+  <button id="addBtn">添加</button>
+</div>
+
+<div class="grid" id="quadrantGrid">
+  <!-- 由 JS 渲染 -->
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script>
+// ===== 1. 填入你的 Supabase 凭证 =====
+const SUPABASE_URL = "https://YOUR_PROJECT.supabase.co";
+const SUPABASE_ANON_KEY = "YOUR_ANON_KEY";
+
+const { createClient } = supabase;
+const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+// ===== 2. 四象限元数据 =====
+const QUADRANTS = [
+  { id:1, title:"重要 · 紧急", sub:"立即做" },
+  { id:2, title:"重要 · 不紧急", sub:"计划做" },
+  { id:3, title:"紧急 · 不重要", sub:"委托做" },
+  { id:4, title:"不重要 · 不紧急", sub:"尽量不做" },
+];
+
+// ===== 3. 状态 =====
+let tasks = [];          // 当前全部任务
+let localDirty = new Set(); // 本地尚未同步成功的任务 id
+
+// ===== 4. 渲染 =====
+function render() {
+  const grid = document.getElementById("quadrantGrid");
+  grid.innerHTML = "";
+  for (const q of QUADRANTS) {
+    const qTasks = tasks.filter(t => t.quadrant === q.id);
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML = `
+      <h2>${q.title} <span class="badge">${qTasks.length}</span></h2>
+      <div class="task-list"></div>
+    `;
+    const list = card.querySelector(".task-list");
+    if (qTasks.length === 0) {
+      list.innerHTML = `<p class="empty">暂无事务</p>`;
+    } else {
+      qTasks.sort((a,b) => new Date(b.updated_at) - new Date(a.updated_at));
+      for (const t of qTasks) {
+        const row = document.createElement("div");
+        row.className = "task" + (t.completed ? " done" : "");
+        row.innerHTML = `
+          <input type="checkbox" ${t.completed ? "checked" : ""} data-id="${t.id}">
+          <span>${escapeHtml(t.title)}</span>
+          <button class="del" data-id="${t.id}">✕</button>
+        `;
+        list.appendChild(row);
+      }
+    }
+    grid.appendChild(card);
+  }
+}
+
+function escapeHtml(s) {
+  const d = document.createElement("div");
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+// ===== 5. 状态提示 =====
+function setStatus(text, cls) {
+  const el = document.getElementById("status");
+  el.textContent = text;
+  el.className = "status " + (cls || "");
+}
+
+// ===== 6. 从云端拉取并合并（Last-Write-Wins） =====
+async function pullFromCloud() {
+  const { data, error } = await sb.from("tasks").select("*").order("updated_at", { ascending: false });
+  if (error) { setStatus("云端读取失败，使用本地数据", "offline"); return; }
+  const cloudMap = new Map(data.map(t => [t.id, t]));
+  const localMap = new Map(tasks.map(t => [t.id, t]));
+  const merged = [];
+
+  // 云端有的：如果本地没有，或云端更新时间更新，用云端
+  for (const [id, ct] of cloudMap) {
+    const lt = localMap.get(id);
+    if (!lt || new Date(ct.updated_at) >= new Date(lt.updated_at)) {
+      merged.push(ct);
+    } else {
+      merged.push(lt);
+      localDirty.add(id); // 本地更新，待推送
+    }
+  }
+  // 本地有但云端没有的：推上去
+  for (const [id, lt] of localMap) {
+    if (!cloudMap.has(id)) {
+      merged.push(lt);
+      localDirty.add(id);
+    }
+  }
+
+  tasks = merged;
+  localStorage.setItem("tasks_backup", JSON.stringify(tasks));
+  render();
+  await pushDirty();
+}
+
+// ===== 7. 推送本地变更到云端 =====
+async function pushDirty() {
+  if (localDirty.size === 0) return;
+  const ids = [...localDirty];
+  const toPush = tasks.filter(t => ids.includes(t.id));
+  const { error } = await sb.from("tasks").upsert(toPush, { onConflict: "id" });
+  if (error) {
+    setStatus("同步失败，稍后重试", "offline");
+    return;
+  }
+  localDirty.clear();
+  setStatus("已同步 ✓", "online");
+}
+
+// ===== 8. 添加任务 =====
+async function addTask() {
+  const titleEl = document.getElementById("taskTitle");
+  const title = titleEl.value.trim();
+  if (!title) return;
+  const quadrant = parseInt(document.getElementById("taskQuadrant").value, 10);
+  const task = {
+    id: crypto.randomUUID(),
+    title,
+    quadrant,
+    completed: false,
+    updated_at: new Date().toISOString(),
+  };
+  tasks.unshift(task);
+  localDirty.add(task.id);
+  localStorage.setItem("tasks_backup", JSON.stringify(tasks));
+  render();
+  titleEl.value = "";
+  await pushDirty();
+}
+
+// ===== 9. 切换完成状态 =====
+async function toggleTask(id) {
+  const t = tasks.find(x => x.id === id);
+  if (!t) return;
+  t.completed = !t.completed;
+  t.updated_at = new Date().toISOString();
+  localDirty.add(t.id);
+  localStorage.setItem("tasks_backup", JSON.stringify(tasks));
+  render();
+  await pushDirty();
+}
+
+// ===== 10. 删除任务 =====
+async function deleteTask(id) {
+  tasks = tasks.filter(x => x.id !== id);
+  localDirty.delete(id);
+  localStorage.setItem("tasks_backup", JSON.stringify(tasks));
+  render();
+  const { error } = await sb.from("tasks").delete().eq("id", id);
+  if (error) setStatus("删除同步失败", "offline");
+}
+
+// ===== 11. 事件绑定 =====
+document.getElementById("addBtn").addEventListener("click", addTask);
+document.getElementById("taskTitle").addEventListener("keydown", e => { if (e.key === "Enter") addTask(); });
+
+document.getElementById("quadrantGrid").addEventListener("click", e => {
+  const checkbox = e.target.closest("input[type=checkbox]");
+  if (checkbox) { toggleTask(checkbox.dataset.id); return; }
+  const del = e.target.closest(".del");
+  if (del) { if (confirm("确定删除这条任务？")) deleteTask(del.dataset.id); }
+});
+
+// ===== 12. Realtime：另一台设备改完，这边实时刷新 =====
+sb.channel("tasks-realtime")
+  .on("postgres_changes", { event: "*", schema: "public", table: "tasks" }, (payload) => {
+    if (payload.eventType === "INSERT" || payload.eventType === "UPDATE") {
+      const incoming = payload.new;
+      const idx = tasks.findIndex(t => t.id === incoming.id);
+      if (idx === -1) {
+        tasks.push(incoming);
+      } else if (new Date(incoming.updated_at) > new Date(tasks[idx].updated_at)) {
+        tasks[idx] = incoming;
+      }
+      tasks.sort((a,b) => new Date(b.updated_at) - new Date(a.updated_at));
+      localStorage.setItem("tasks_backup", JSON.stringify(tasks));
+      render();
+    }
+    if (payload.eventType === "DELETE") {
+      tasks = tasks.filter(t => t.id !== payload.old.id);
+      localStorage.setItem("tasks_backup", JSON.stringify(tasks));
+      render();
+    }
+  })
+  .subscribe();
+
+// ===== 13. 网络状态监听 =====
+window.addEventListener("online", () => { setStatus("网络恢复，正在同步…", "online"); pushDirty(); });
+window.addEventListener("offline", () => setStatus("离线模式 · 更改将在联网后同步", "offline"));
+
+// ===== 14. 启动 =====
+async function init() {
+  // 先用本地备份立即渲染（离线秒开）
+  const backup = localStorage.getItem("tasks_backup");
+  if (backup) {
+    try { tasks = JSON.parse(backup); render(); } catch {}
+  }
+  if (navigator.onLine) {
+    setStatus("正在同步云端数据…", "");
+    await pullFromCloud();
+  } else {
+    setStatus("离线模式 · 更改将在联网后同步", "offline");
+  }
+}
+
+// ===== 15. 注册 Service Worker（PWA 离线） =====
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  });
+}
+
+init();
+</script>
+</body>
+</html>
