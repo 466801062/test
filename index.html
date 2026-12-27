@@ -59,8 +59,8 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 // ===== 1. 填入你的 Supabase 凭证 =====
-const SUPABASE_URL = "https://YOUR_PROJECT.supabase.co";
-const SUPABASE_ANON_KEY = "YOUR_ANON_KEY";
+const SUPABASE_URL = "https://qhlnojvdpcecjatkcvgo.supabase.co";
+const SUPABASE_ANON_KEY = "466801062_chenjian";
 
 const { createClient } = supabase;
 const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
@@ -124,8 +124,19 @@ function setStatus(text, cls) {
 
 // ===== 6. 从云端拉取并合并（Last-Write-Wins） =====
 async function pullFromCloud() {
-  const { data, error } = await sb.from("tasks").select("*").order("updated_at", { ascending: false });
-  if (error) { setStatus("云端读取失败，使用本地数据", "offline"); return; }
+  try {
+    const { data, error } = await sb.from("tasks").select("*").order("updated_at", { ascending: false });
+    if (error) {
+      console.error("Supabase 读取错误:", error);
+      setStatus("云端读取失败：" + error.message, "offline");
+      return;
+    }
+    // ...后面保持不变
+  } catch (err) {
+    console.error("Supabase 请求异常:", err);
+    setStatus("网络或配置异常：" + err.message, "offline");
+  }
+}
   const cloudMap = new Map(data.map(t => [t.id, t]));
   const localMap = new Map(tasks.map(t => [t.id, t]));
   const merged = [];
